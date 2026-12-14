@@ -1,6 +1,7 @@
 // tests/model/batch_graph_memory_test.cu - a composition's graph that finds no device memory (GPU): its window already
 // ran direct, the batch goes on without a graph for that composition, and a composition captured once the card has room
 // again gets its graph.
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/model/batch_driver.hpp"
 
 #include <cstdio>
@@ -53,6 +54,10 @@ int main() {
     using namespace basalt::model;
     if (cudaFree(nullptr) != cudaSuccess) {
         std::printf("skip: no CUDA device\n");
+        return 77;
+    }
+    if (basalt::core::current_device_integrated()) {
+        std::printf("skip: integrated GPU shares host RAM; filling device memory would exhaust host RAM\n");
         return 77;
     }
     cudaStream_t st;

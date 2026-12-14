@@ -185,6 +185,10 @@ bool finite(const std::vector<float>& a) {
 
 int main() {
     if (cudaFree(nullptr) != cudaSuccess) { std::printf("no CUDA device\n"); return 77; }
+    if (basalt::core::current_device_integrated()) {
+        std::printf("skip: integrated GPU shares host RAM; filling device memory would exhaust host RAM\n");
+        return 77;
+    }
     const char* path = "ds41_vision_reserve_test.gguf";
     write_projector(path);
     std::string err;

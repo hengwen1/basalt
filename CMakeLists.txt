@@ -1420,6 +1420,7 @@ set_tests_properties(model_registry_test PROPERTIES TIMEOUT 60)
 # writing a community run file under docs/community/runs: formatting cases, and a byte comparison with
 # tools/check_benchmarks.py (python3)
 add_executable(community_row_test tests/program/community_row_test.cpp)
+target_include_directories(community_row_test PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(community_row_test PRIVATE engine_session platform warnings)
 basalt_embed_manifest(community_row_test)
 basalt_cpu_test(NAME community_row_test COMMAND community_row_test)
