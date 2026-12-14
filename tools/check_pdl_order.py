@@ -27,7 +27,7 @@ from concurrent.futures import ProcessPoolExecutor
 INS = re.compile(r'/\*([0-9a-f]{4,})\*/\s+(.*?)\s*;')
 CBANK = re.compile(r'c\[(0x[0-9a-f]+)\]\[(0x[0-9a-f]+)\]')
 REG = re.compile(r'\b(U?R)(\d+)\b')
-PARAM_BASE = 0x380   # the first kernel parameter's offset in constant bank 0 (sm_120, sm_121)
+PARAM_BASE = 0x380   # the first kernel parameter's offset in constant bank 0 (sm_110, sm_120, sm_121)
 NO_DEST = ('ST', 'RED', 'BRA', 'EXIT', 'BAR', 'CCTL', 'ISETP', 'FSETP', 'DSETP', 'HSETP', 'BSSY', 'BSYNC', 'DEPBAR',
            'WARPSYNC', 'RET', 'CALL', 'NOP', 'PLOP3', 'UISETP', 'ACQBULK', 'MEMBAR', 'ERRBAR', 'SYNCS', 'BREAK', 'YIELD')
 
@@ -113,10 +113,18 @@ class Tracer:
             if am and not op.startswith(('LDS', 'LDL')):
                 out |= self.before(j, am.group(1), depth + 1)   # a pointer loaded from memory
             return frozenset(out)
-        for rk, rnum in REG.findall(src):
-            out |= self.before(j, rk + rnum, depth + 1)
-            if width(op) == 2:
-                out |= self.before(j, '%s%d' % (rk, int(rnum) + 1), depth + 1)
+        parts = [p.strip() for p in src.split(',')] if src else []
+        wide_c = None
+        if 'WIDE' in op:
+            # IMAD.WIDE dst64, [Pcarry,] a32, b32, c64 [, Pcin]: only the 64-bit addend (c64) reads r+1.
+            vals = [idx for idx, p in enumerate(parts) if not re.fullmatch(r'!?U?P\w+', p)]
+            wide_c = vals[-1] if len(vals) >= 3 else None
+        for idx, part in enumerate(parts):
+            wide_hi = ('.64' in op) or (idx == wide_c)
+            for rk, rnum in REG.findall(part):
+                out |= self.before(j, rk + rnum, depth + 1)
+                if wide_hi:
+                    out |= self.before(j, '%s%d' % (rk, int(rnum) + 1), depth + 1)
         return frozenset(out)
 
 
