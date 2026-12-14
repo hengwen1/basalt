@@ -34,6 +34,15 @@
 namespace basalt::prefill::fp8 {
 namespace {
 
+void ck(const char* what) {
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) {
+        basalt::log::error("basalt", "prefill fp8: %s: %s", what, cudaGetErrorString(e));
+        std::exit(1);
+    }
+}
+
+#if BASALT_CUDA_CC != 110
 constexpr int BT = 128, BR = 256, BK = 128, ST = 2;     // tokens, weight rows, K per stage, stages
 constexpr int WT = 2, WR = 4;                           // consumer warps over tokens, rows
 constexpr int NCONS = WT * WR * 32, NT = NCONS + 32;    // consumer threads; plus the producer warp
@@ -48,14 +57,6 @@ static_assert(OUT_BYTES <= W_BYTES && WROW == SLAB_ROWS && MR == 8, "a warp's ro
 // the stages, the barriers (full and empty per stage, the output tile's two), the tile's token scales
 constexpr int SMEM = ACT_BYTES + W_BYTES + (2 * ST + 2) * 8 + BT * 4;
 constexpr int MAX_SEG = 3;
-
-void ck(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) {
-        basalt::log::error("basalt", "prefill fp8: %s: %s", what, cudaGetErrorString(e));
-        std::exit(1);
-    }
-}
 
 // A tensor map as a kernel argument: the descriptor type is aligned more strictly than the hardware needs on newer
 // toolkits, and a by-value argument with that alignment is not representable on every host compiler (MSVC), so the
@@ -336,6 +337,7 @@ __global__ void __launch_bounds__(NT, 1) gemm_kernel(const __grid_constant__ Arg
             }
     }
 }
+#endif  // BASALT_CUDA_CC != 110
 
 size_t scale_off(int64_t rows, int64_t cols) { return ((size_t) rows * (size_t) cols + 15) & ~(size_t) 15; }
 
@@ -460,6 +462,7 @@ void rms_norm_quantize(const uint16_t* x, const float* w, float eps, int64_t row
     ck("quantize");
 }
 
+#if BASALT_CUDA_CC != 110
 namespace {
 using EncodeFn = CUresult (*)(CUtensorMap*, CUtensorMapDataType, cuuint32_t, void*, const cuuint64_t*, const cuuint64_t*,
                               const cuuint32_t*, const cuuint32_t*, CUtensorMapInterleave, CUtensorMapSwizzle,
@@ -561,5 +564,6 @@ void gemm(const uint8_t* w, int64_t w_rows, int64_t w_cols, const float* w_scale
     const Segment s{w, w_rows, w_scale, dst, ld_dst};
     gemm_segmented(&s, 1, w_cols, act, rows, epi, stream);
 }
+#endif  // BASALT_CUDA_CC != 110
 
 }  // namespace basalt::prefill::fp8

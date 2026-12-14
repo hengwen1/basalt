@@ -144,19 +144,46 @@ void fp8_a8_quantize_f32(const float* x, int k, int tokens, std::uint8_t* codes,
     FP8_TMA_CUDA_CHECK(cudaGetLastError());
 }
 
+#if BASALT_CUDA_CC == 110
+namespace fp8_tcgen05 {
+void launch_gemm_bf16(const Fp8A8Gemm& g, std::uint16_t* y, cudaStream_t s);
+void launch_gemm_f32(const Fp8A8Gemm& g, float* y, cudaStream_t s);
+void launch_swiglu_bf16(const Fp8A8Gemm& g, std::uint16_t* y, cudaStream_t s);
+void launch_shared_down_f32(const Fp8A8Gemm& g, const float* beta, const float* routed, float* y, cudaStream_t s);
+}  // namespace fp8_tcgen05
+#endif
+
 void fp8_a8_gemm_bf16(const Fp8A8Gemm& g, std::uint16_t* y, void* stream) {
     check(g);
+#if BASALT_CUDA_CC == 110
+    if (g.tokens > 32 && g.rows % 128 == 0) {
+        fp8_tcgen05::launch_gemm_bf16(g, y, (cudaStream_t) stream);
+        return;
+    }
+#endif
     gemm(g, LinearBf16Output{reinterpret_cast<__nv_bfloat16*>(y), g.rows}, (cudaStream_t) stream);
 }
 
 void fp8_a8_gemm_f32(const Fp8A8Gemm& g, float* y, void* stream) {
     check(g);
+#if BASALT_CUDA_CC == 110
+    if (g.tokens > 32 && g.rows % 128 == 0) {
+        fp8_tcgen05::launch_gemm_f32(g, y, (cudaStream_t) stream);
+        return;
+    }
+#endif
     gemm(g, LinearF32Output{y, g.rows}, (cudaStream_t) stream);
 }
 
 void fp8_a8_swiglu_bf16(const Fp8A8Gemm& g, std::uint16_t* y, void* stream_) {
     check(g);
     const auto stream = (cudaStream_t) stream_;
+#if BASALT_CUDA_CC == 110
+    if (g.tokens > 64 && g.rows % 256 == 0) {
+        fp8_tcgen05::launch_swiglu_bf16(g, y, stream);
+        return;
+    }
+#endif
     const Fp8A8Operands p{g.x, g.x_scales, g.w, reinterpret_cast<const __nv_bfloat16*>(g.w_scales), g.rows, g.k, g.tokens};
     const LinearBf16Output out{reinterpret_cast<__nv_bfloat16*>(y), g.rows / 2};
     if (g.tokens <= 64) {
@@ -181,6 +208,12 @@ void fp8_a8_swiglu_bf16(const Fp8A8Gemm& g, std::uint16_t* y, void* stream_) {
 void fp8_a8_shared_down_f32(const Fp8A8Gemm& g, const float* beta, const float* routed, float* y, void* stream_) {
     check(g);
     const auto stream = (cudaStream_t) stream_;
+#if BASALT_CUDA_CC == 110
+    if (g.tokens > 64 && g.rows % 128 == 0) {
+        fp8_tcgen05::launch_shared_down_f32(g, beta, routed, y, stream);
+        return;
+    }
+#endif
     const Fp8A8Operands p{g.x, g.x_scales, g.w, reinterpret_cast<const __nv_bfloat16*>(g.w_scales), g.rows, g.k, g.tokens};
     const SharedF32Output out{y, beta, routed, g.rows};
     if (g.tokens <= 64) {

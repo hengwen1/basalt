@@ -21,20 +21,22 @@
 namespace basalt::prefill::fp4 {
 namespace {
 
-constexpr int kRowsPerBlock = 128;
 constexpr int kKTile = 128;                         // values per pipeline stage
-constexpr int kStages = 4;
 constexpr int kACodeBytes = kTileTokens * kKTile / 2;   // 4096
 constexpr int kAScaleBytes = kTileTokens * kKTile / 16; // 512
 constexpr int kAStage = kACodeBytes + kAScaleBytes;     // 4608
+constexpr int kBlockTiles = 2;                          // 64-token tiles per GEMM block
+#if BASALT_CUDA_CC != 110
+constexpr int kRowsPerBlock = 128;
+constexpr int kStages = 4;
 constexpr int kBRowBytes = kKTile / 64 * 36;            // 72
 constexpr int kBRowStride = 80;                         // 16B-aligned row stride in smem (allows 8B alignment shift, conflict-free)
 constexpr int kBStage = kRowsPerBlock * kBRowStride;    // 10240
-constexpr int kBlockTiles = 2;                          // 64-token tiles per GEMM block
 // TWO: a stage holds both activation terms of its 128 columns and the weights once, three stages (99 KB a block at most)
 template <int TM> __host__ __device__ constexpr int stages() { return TM == 1 ? kStages : 3; }
 template <int TM> __host__ __device__ constexpr int smem_bytes() { return stages<TM>() * (TM * kBlockTiles * kAStage + kBStage); }
 constexpr int kThreads = 256;
+#endif
 
 void ck(cudaError_t e, const char* what) {
     if (e != cudaSuccess) {
@@ -43,6 +45,7 @@ void ck(cudaError_t e, const char* what) {
     }
 }
 
+#if BASALT_CUDA_CC != 110
 __device__ __forceinline__ uint32_t smem_addr(const void* p) { return (uint32_t) __cvta_generic_to_shared(p); }
 
 __device__ __forceinline__ void ldmatrix_x4(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, unsigned addr) {
@@ -69,6 +72,7 @@ __device__ __forceinline__ void cp_async16(void* dst, const void* src) {
 }
 __device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
 template <int N> __device__ __forceinline__ void cp_wait() { asm volatile("cp.async.wait_group %0;\n" ::"n"(N)); }
+#endif  // BASALT_CUDA_CC != 110
 
 // the byte of a 64-byte tile row holding logical byte lb of row rr: the four 16-byte chunks rotate with the row so
 // that eight rows of an ldmatrix read different banks
@@ -395,6 +399,7 @@ struct GemmArgs {
     int gelu;                 // FLAT SWIGLU: the tail-scaled GELU gate in place of the SwiGLU
 };
 
+#if BASALT_CUDA_CC != 110
 // The weight row behind B tile row sr of block rb: 128 consecutive rows, or (SWIGLU) the block's 64 gate rows and the
 // 64 up rows of the same outputs
 template <bool SWIGLU> __device__ __forceinline__ int64_t b_row(int rb, int sr, int half) {
@@ -887,12 +892,14 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel_256(const GemmArgs a)
             }
         }
 }
+#endif  // BASALT_CUDA_CC != 110
 
 __global__ void tails_kernel(GemmArgs a, size_t off, int n, float* dst) {
     const int j = threadIdx.x;
     if (j < n) ((float4*) dst)[j] = *(const float4*) (a.blob[j] + off);
 }
 
+#if BASALT_CUDA_CC != 110
 // ----------------------------------------------------------------- host-sync-free flat NVFP4 batch
 
 struct BatchGemmArgs {
@@ -1047,6 +1054,7 @@ __global__ __launch_bounds__(kThreads, 1) void batch_gemm_kernel(const BatchGemm
             }
         }
 }
+#endif  // BASALT_CUDA_CC != 110
 
 // Single-pass BF16 -> FP4 quantizer for cols = 640 or 512 (NBL = 2 or 1): reads each row once into registers (half the traffic of FP32
 // and no second global load), placing tiles directly at tile_off[lo] for rows [bounds[0], bounds[n]).
@@ -1115,6 +1123,7 @@ __global__ void quantize_bf16_kernel(const uint16_t* __restrict__ x, const int32
     }
 }
 
+#if BASALT_CUDA_CC != 110
 template <bool GATHER, bool SWIGLU> void launch_batch(const BatchGemmArgs& a, dim3 grid, cudaStream_t s) {
     static std::atomic<bool> configured[64];
     int dev = 0;
@@ -1128,6 +1137,7 @@ template <bool GATHER, bool SWIGLU> void launch_batch(const BatchGemmArgs& a, di
     batch_gemm_kernel<GATHER, SWIGLU><<<grid, kThreads, smem_bytes<1>(), s>>>(a);
     ck(cudaGetLastError(), "batch_gemm");
 }
+#endif  // BASALT_CUDA_CC != 110
 
 
 // ------------------------------------------------------------------- TMA expert batch (Qwen4-35B-A3B widths)
@@ -1143,11 +1153,14 @@ template <bool GATHER, bool SWIGLU> void launch_batch(const BatchGemmArgs& a, di
 namespace tma {
 
 constexpr int kStep = 256;                      // K values a stage
-constexpr int kStepBytes = kStep / 64 * 36;     // a weight row's four blocks of one stage
-constexpr int kStages = 2;
-
 constexpr int kGateTiles = 3;   // 64-token tiles a gate/up block (the down keeps two)
 
+// widths the TMA kernels take: whole stages, 16-byte weight rows
+bool fits(int n_embd, int ff) { return n_embd % kStep == 0 && ff % kStep == 0 && ff % 64 == 0 && n_embd % 128 == 0; }
+
+#if BASALT_CUDA_CC != 110
+constexpr int kStepBytes = kStep / 64 * 36;     // a weight row's four blocks of one stage
+constexpr int kStages = 2;
 template <bool GATE> struct Shape {
     static constexpr int bt = GATE ? kGateTiles : 2;   // 64-token tiles a block
     static constexpr int kCols = bt * kTileTokens;     // tokens a block
@@ -1460,9 +1473,6 @@ EncodeFn encode_fn() {
     return f;
 }
 
-// widths the TMA kernels take: whole stages, 16-byte weight rows
-bool fits(int n_embd, int ff) { return n_embd % kStep == 0 && ff % kStep == 0 && ff % 64 == 0 && n_embd % 128 == 0; }
-
 // One product of the batch: the weight matrix at blob + w_off of map_rows rows of k values
 template <bool GATE> void launch(const Args& a, int map_rows, size_t w_off, int64_t total_rows, cudaStream_t s) {
     using S = Shape<GATE>;
@@ -1504,6 +1514,7 @@ template <bool GATE> void launch(const Args& a, int map_rows, size_t w_off, int6
     kernel<GATE><<<grid, S::threads, S::smem, s>>>(maps, a);
     ck(cudaGetLastError(), "tma expert gemm");
 }
+#endif  // BASALT_CUDA_CC != 110
 
 }  // namespace tma
 
@@ -1601,6 +1612,7 @@ void gather_tails(const Product& p, size_t tail_off, float* dst, void* stream) {
     ck(cudaGetLastError(), "tails");
 }
 
+#if BASALT_CUDA_CC != 110
 // the shared-memory opt-in is per device and per kernel (a layer split runs these on several, from different threads)
 template <bool GATHER, bool SWIGLU, bool FLAT = false, bool TWO = false> void launch(const GemmArgs& a, dim3 grid, cudaStream_t s) {
     static std::atomic<bool> configured[64];
@@ -1679,6 +1691,7 @@ void run(const Product& p, void* stream) {
     if (p.swiglu) launch<true, true>(a, grid, (cudaStream_t) stream);
     else launch<false, false>(a, grid, (cudaStream_t) stream);
 }
+#endif  // BASALT_CUDA_CC != 110
 
 int run_length(const Group& g, int i0, int64_t row_cap) {
     int n = 1;
@@ -1726,6 +1739,13 @@ int run_group(const Group& g, int64_t row_cap, void* stream) {
     return runs;
 }
 
+#if BASALT_CUDA_CC == 110
+namespace tcgen05_batch {
+void launch_gate_up(const Batch& b, int64_t blocks, cudaStream_t s);
+void launch_down(const Batch& b, int64_t blocks, cudaStream_t s);
+}  // namespace tcgen05_batch
+#endif
+
 void run_batch(const Batch& b, void* stream) {
     if (b.n <= 0 || b.total_rows <= 0) return;
     if (b.n > kMaxBatch) {
@@ -1738,6 +1758,13 @@ void run_batch(const Batch& b, void* stream) {
     const int64_t blocks = max_blocks(b.total_rows, b.n);
     const unsigned qblocks = (unsigned) std::min<int64_t>(1024, (b.total_rows + 7) / 8);
 
+#if BASALT_CUDA_CC == 110
+    tcgen05_batch::launch_gate_up(b, blocks, s);
+    if (kFF == 512) quantize_bf16_kernel<512><<<qblocks, 256, 0, s>>>(b.h_bf16, b.bounds, b.tile_off, b.n, (uint8_t*) b.a4h, b.gsh);
+    else quantize_bf16_kernel<640><<<qblocks, 256, 0, s>>>(b.h_bf16, b.bounds, b.tile_off, b.n, (uint8_t*) b.a4h, b.gsh);
+    ck(cudaGetLastError(), "quantize_bf16");
+    tcgen05_batch::launch_down(b, blocks, s);
+#else
     if (tma_fits(kN, kFF)) {
         tma::Args a{};
         for (int j = 0; j < b.n; ++j) a.blob[j] = b.blob[j];
@@ -1779,6 +1806,7 @@ void run_batch(const Batch& b, void* stream) {
     dn.bounds = b.bounds; dn.tile_off = b.tile_off; dn.blk_off = b.blk_off;
     dn.dst = b.dm; dn.ld_dst = kN;
     launch_batch<false, false>(dn, dim3((unsigned) (kN / kRowsPerBlock), (unsigned) blocks, 1), s);
+#endif
 }
 
 void warm() {

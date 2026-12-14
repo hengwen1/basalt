@@ -16,6 +16,7 @@ namespace {
 constexpr int kTileTokens = 64;
 constexpr int kBlockTiles = 2;
 constexpr int kBT = kBlockTiles * kTileTokens;   // 128 tokens per CTA
+#if BASALT_CUDA_CC != 110
 constexpr int kBR = 128;                         // 128 weight rows per CTA (64 gate + 64 up for SWIGLU)
 constexpr int kBK = 128;                         // 128 K per stage (= 1 block_mxfp8 = 4 x k32 MMA)
 constexpr int kThreads = 256;                    // 8 warps: 2 (tokens) x 4 (weight rows)
@@ -27,6 +28,7 @@ constexpr int kAScaleBytes = kBT * 4;            // 512 B (1 uint32_t = 4 UE8M0 
 constexpr int kAStage = kACodeBytes + kAScaleBytes;
 constexpr int kBStage = kBR * kBRowStride;       // 18432 B
 constexpr int kSmemBytes = kNS * (kAStage + kBStage);   // 70656 B (< 99 KiB)
+#endif
 
 void ck(const char* what) {
     const cudaError_t e = cudaGetLastError();
@@ -38,6 +40,7 @@ void ck(const char* what) {
 
 size_t scale_off(int64_t rows, int64_t cols) { return ((size_t) rows * (size_t) cols + 15) & ~(size_t) 15; }
 
+#if BASALT_CUDA_CC != 110
 __device__ __forceinline__ unsigned smem_addr(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
 __device__ __forceinline__ void ldsm4(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, unsigned addr) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
@@ -64,6 +67,7 @@ __device__ __forceinline__ void mma_mxfp8(float* c, const unsigned* a, unsigned 
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1),
                    "r"(sfa), "h"(kBid), "h"(kTid), "r"(sfb), "h"(kBid), "h"(kTid));
 }
+#endif  // BASALT_CUDA_CC != 110
 
 // ---------------------------------------------------------------------------------------- planning & quantizer
 
@@ -83,6 +87,7 @@ __global__ void plan_blocks_kernel(const int32_t* __restrict__ bounds, int n, in
     if (j == 0) blk_off[0] = 0;
 }
 
+#if BASALT_CUDA_CC != 110
 __device__ __forceinline__ float fast_tanh(float x) {
     float r;
     asm("tanh.approx.f32 %0, %1;" : "=f"(r) : "f"(x));
@@ -102,6 +107,7 @@ __device__ __forceinline__ float fast_sigmoid(float x) {
 __device__ __forceinline__ float gelu_tanh(float g) {
     return 0.5f * g * (1.0f + tanhf(0.7978845608028654f * (g + 0.044715f * g * g * g)));
 }
+#endif  // BASALT_CUDA_CC != 110
 
 // One warp processes 128 contiguous elements (4 MXFP8 32-element blocks): 4 elements per thread via vectorized
 // float4 / uint2 loads, packed uint32_t (4x E4M3) stores, and 1 coalesced uint32_t (4x UE8M0) scale store per warp.
@@ -155,6 +161,7 @@ __global__ void quantize_mxfp8_kernel(const T* __restrict__ x, int64_t rows, int
     }
 }
 
+#if BASALT_CUDA_CC != 110
 // ---------------------------------------------------------------------------------------- GEMM
 
 struct GemmArgs {
@@ -374,6 +381,7 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
         }
     }
 }
+#endif  // BASALT_CUDA_CC != 110
 
 }  // namespace
 
@@ -420,6 +428,7 @@ void quantize_f16(const uint16_t* x, int64_t rows, int64_t cols, int64_t ld, voi
     ck("quantize_f16");
 }
 
+#if BASALT_CUDA_CC != 110
 void run(const Product& p, void* stream) {
     if (p.blocks <= 0 || p.n <= 0) return;
     if (p.w_rows % kBR != 0 || p.w_cols % kBK != 0 || p.n > 1024) {
@@ -471,5 +480,6 @@ void run(const Product& p, void* stream) {
     else                         gemm_kernel<false, false><<<grid, kThreads, kSmemBytes, s>>>(a);
     ck("run");
 }
+#endif  // BASALT_CUDA_CC != 110
 
 }  // namespace basalt::prefill::mxfp8

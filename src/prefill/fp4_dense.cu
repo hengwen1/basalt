@@ -54,6 +54,7 @@ void ck(cudaError_t e, const char* what) {
 
 // ------------------------------------------------------------------------------------------------- device
 
+#if BASALT_CUDA_CC != 110
 __device__ __forceinline__ uint32_t smem_addr(const void* p) { return (uint32_t) __cvta_generic_to_shared(p); }
 
 __device__ __forceinline__ void mbar_init(uint64_t* b, uint32_t n) {
@@ -467,6 +468,7 @@ __global__ __launch_bounds__(kThreads, 1) void kernel(const __grid_constant__ Pa
             }
     }
 }
+#endif  // BASALT_CUDA_CC != 110
 
 // One warp per token row (and per padding row of the last scale tile).  Token scale g = amax / (6 * 448); per 16 values
 // a UE4M3 scale of block amax / (6 g); codes round to nearest even on x / (scale * g), value 2b in byte b's low nibble.
@@ -583,6 +585,9 @@ __global__ void quantize_kernel(const In* __restrict__ x, uint8_t* __restrict__ 
 
 // ----------------------------------------------------------------------------------------------------- host
 
+int64_t padded(int64_t tokens) { return (tokens + kBT - 1) / kBT * kBT; }
+
+#if BASALT_CUDA_CC != 110
 using EncodeFn = CUresult (*)(CUtensorMap*, CUtensorMapDataType, cuuint32_t, void*, const cuuint64_t*, const cuuint64_t*,
                               const cuuint32_t*, const cuuint32_t*, CUtensorMapInterleave, CUtensorMapSwizzle,
                               CUtensorMapL2promotion, CUtensorMapFloatOOBfill);
@@ -621,8 +626,6 @@ TmaDesc map_2d(const void* base, uint64_t cols, uint64_t rows, uint64_t stride, 
     std::memcpy(&d, &m, sizeof d);
     return d;
 }
-
-int64_t padded(int64_t tokens) { return (tokens + kBT - 1) / kBT * kBT; }
 
 template <bool SWIGLU, bool ADD, bool BF = false> void launch(Params p, const void* w0, const void* w1, int64_t rows, int64_t K,
                                              const void* act, int64_t tokens, cudaStream_t s) {
@@ -671,6 +674,7 @@ void check(const void* a, const void* b, int64_t rows, int64_t K, int64_t tokens
         std::exit(1);
     }
 }
+#endif  // BASALT_CUDA_CC != 110
 
 }  // namespace
 
@@ -720,6 +724,7 @@ void rms_norm_quantize(const float* x, const float* w, float eps, int64_t rows, 
     ck(cudaGetLastError(), "rms_norm_quantize");
 }
 
+#if BASALT_CUDA_CC != 110
 void product(const void* w, const float* w_scale, int64_t rows, int64_t K, const void* act, const float* gs, int64_t tokens,
              float* dst, int64_t ld, bool add, void* stream) {
     check(w, w, rows, K, tokens, act, dst, ld, "product");
@@ -753,6 +758,7 @@ void product_add_bf16(const void* w, const float* w_scale, int64_t rows, int64_t
     p.ld = ld;
     launch<false, true, true>(p, w, nullptr, rows, K, act, tokens, (cudaStream_t) stream);
 }
+#endif  // BASALT_CUDA_CC != 110
 
 void rms_norm_quantize(const uint16_t* x, const float* w, float eps, int64_t rows, int64_t cols, void* act, float* gs,
                        uint16_t* xn, void* stream) {
@@ -771,6 +777,7 @@ void rms_norm_quantize(const uint16_t* x, const float* w, float eps, int64_t row
     ck(cudaGetLastError(), "rms_norm_quantize");
 }
 
+#if BASALT_CUDA_CC != 110
 void swiglu(const void* w_gate, const void* w_up, const float* s_gate, const float* s_up, int64_t rows, int64_t K,
             const void* act, const float* gs, int64_t tokens, uint16_t* dst, int64_t ld, void* stream, float* amax) {
     check(w_gate, w_up, rows, K, tokens, act, dst, ld, "swiglu", true, gs);
@@ -785,5 +792,6 @@ void swiglu(const void* w_gate, const void* w_up, const float* s_gate, const flo
     p.ld = ld;
     launch<true, false>(p, w_gate, w_up, rows, K, act, tokens, (cudaStream_t) stream);
 }
+#endif  // BASALT_CUDA_CC != 110
 
 }  // namespace basalt::prefill::fp4_dense

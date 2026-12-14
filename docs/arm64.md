@@ -1,8 +1,9 @@
 # Arm64 and the integrated Blackwell GPU
 
-Basalt builds for Arm64 with an integrated Blackwell GPU of compute capability 12.1: on Linux, the GB10 of the DGX Spark and the
-machines built on it; on Windows on Arm, the N1X of the RTX Spark laptops. A build is for one CPU architecture and one compute
-capability. x86-64 with 12.0 is the default and is described in [platforms](platforms.md).
+Basalt builds for Arm64 with an integrated Blackwell GPU: compute capability 12.1 (on Linux, the GB10 of the DGX Spark and
+machines built on it; on Windows on Arm, the N1X of the RTX Spark laptops) and compute capability 11.0 (Jetson Thor). A build
+is for one CPU architecture and one compute capability. x86-64 with 12.0 is the default and is described in
+[platforms](platforms.md).
 
 ## Building
 
@@ -21,7 +22,8 @@ ctest --test-dir build -L cpu -LE avx512 -j 8 --output-on-failure
 
 `CUDACXX` names the toolkit's own `nvcc`: the `nvcc` of a distribution's CUDA package can stop on an SVE declaration in
 `math-vector.h` from the system's glibc. CMake picks Arm64 from the machine and defaults the architecture to 121 there, so
-`-DCMAKE_CUDA_ARCHITECTURES=121` only says it. `-DCMAKE_CUDA_ARCHITECTURES=120` on an Arm64 host builds for a discrete card.
+`-DCMAKE_CUDA_ARCHITECTURES=121` only says it. Pass `-DCMAKE_CUDA_ARCHITECTURES=110` for Jetson Thor (which compiles the
+`tcgen05` UMMA/TMEM prefill kernels for `sm_110a`), or `-DCMAKE_CUDA_ARCHITECTURES=120` on an Arm64 host for a discrete card.
 A binary holds the code of one capability and refuses a card of another at start.
 
 The tests that need a GPU run on the machine as they do on x86. The AVX tests and benches of the x86 kernels are not built on Arm64.
