@@ -30,9 +30,9 @@ std::string arm_cpu_name(const std::string& cpuinfo) {
     struct Part { unsigned impl, part; const char* name; };
     static const Part kParts[] = {
         {0x41, 0xd0c, "Neoverse-N1"}, {0x41, 0xd40, "Neoverse-V1"}, {0x41, 0xd49, "Neoverse-N2"}, {0x41, 0xd4f, "Neoverse-V2"},
-        {0x41, 0xd80, "Cortex-A520"}, {0x41, 0xd81, "Cortex-A720"}, {0x41, 0xd82, "Cortex-X4"},   {0x41, 0xd84, "Neoverse-V3"},
-        {0x41, 0xd85, "Cortex-X925"}, {0x41, 0xd87, "Cortex-A725"}, {0x41, 0xd8e, "Neoverse-N3"}, {0x4e, 0x004, "Carmel"},
-        {0x4e, 0x010, "Olympus"},
+        {0x41, 0xd80, "Cortex-A520"}, {0x41, 0xd81, "Cortex-A720"}, {0x41, 0xd82, "Cortex-X4"},   {0x41, 0xd83, "Neoverse-V3AE"},
+        {0x41, 0xd84, "Neoverse-V3"}, {0x41, 0xd85, "Cortex-X925"}, {0x41, 0xd87, "Cortex-A725"}, {0x41, 0xd8e, "Neoverse-N3"},
+        {0x4e, 0x004, "Carmel"},      {0x4e, 0x010, "Olympus"},
     };
     std::vector<std::pair<std::string, int>> counts;   // in first-seen order, so equal counts keep the OS's order
     const auto add = [&](long impl, long part) {
@@ -320,9 +320,20 @@ CpuTopology detect_cpu_topology(bool skip_first, CpuAffinity affinity) {
         for (unsigned i = 0; i < std::thread::hardware_concurrency(); ++i) allowed.push_back((int) i);
     }
 
+    auto first_sibling = [](int cpu) -> long {
+        char path[96];
+        std::snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", cpu);
+        std::vector<char> mark;
+        if (!read_cpu_list(path, mark)) return -1;
+        for (size_t i = 0; i < mark.size(); ++i)
+            if (mark[i]) return (long) i;
+        return -1;
+    };
+
     struct CoreLinux {
         int cpu = -1;
         long pkg = -1;
+        long cluster = -1;
         long core = -1;
         long cap = -1;
         bool is_sibling = false;
@@ -335,14 +346,26 @@ CpuTopology detect_cpu_topology(bool skip_first, CpuAffinity affinity) {
         CoreLinux cl;
         cl.cpu = cpu;
         cl.pkg = topo_read(cpu, "physical_package_id");
+        cl.cluster = topo_read(cpu, "cluster_id");
         cl.core = topo_read(cpu, "core_id");
         cl.cap = cap_read(cpu);
         if (cl.cap > 0) {
             max_cap = (std::max)(max_cap, cl.cap);
             min_cap = (std::min)(min_cap, cl.cap);
         }
-        if (cl.pkg >= 0 && cl.core >= 0) {
-            const std::pair<long, long> key{cl.pkg, cl.core};
+        // thread_siblings_list names the logical CPUs of one physical core directly (Tegra ACPI/DT reports core_id 0 on
+        // every cluster, so (package, core_id) alone collapses all cores into one).
+        const long sib0 = first_sibling(cpu);
+        if (sib0 >= 0) {
+            const std::pair<long, long> key{-1L, sib0};
+            if (std::find(seen_phys.begin(), seen_phys.end(), key) != seen_phys.end()) {
+                cl.is_sibling = true;
+            } else {
+                seen_phys.push_back(key);
+            }
+        } else if (cl.pkg >= 0 && cl.core >= 0) {
+            const long key_hi = cl.cluster >= 0 ? (cl.pkg << 16) | (cl.cluster & 0xFFFF) : cl.pkg;
+            const std::pair<long, long> key{key_hi, cl.core};
             if (std::find(seen_phys.begin(), seen_phys.end(), key) != seen_phys.end()) {
                 cl.is_sibling = true;
             } else {
