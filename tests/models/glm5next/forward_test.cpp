@@ -22,6 +22,7 @@
 #include "basalt/core/loader.hpp"
 #include "basalt/kernels/sampler.hpp"
 
+#include "basalt/core/cuda_cc.hpp"
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -69,7 +70,7 @@ bool have_sm120() {
     for (int d = 0; d < n; ++d) {
         cudaDeviceProp prop{};
         if (cudaGetDeviceProperties(&prop, d) != cudaSuccess) continue;
-        if (prop.major == 12 && cudaSetDevice(d) == cudaSuccess) return true;
+        if (basalt::core::cuda_cc_is_ours(prop.major, prop.minor) && cudaSetDevice(d) == cudaSuccess) return true;
     }
     return false;
 }
@@ -94,7 +95,7 @@ int main() {
         return 0;
     }
     if (!have_sm120()) {
-        std::printf("SKIP: no sm_120 device\n");
+        std::printf("SKIP: no matching GPU device\n");
         return 77;
     }
 

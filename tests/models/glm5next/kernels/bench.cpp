@@ -16,6 +16,7 @@
 #include "models/glm5next/kernels/kpool.hpp"
 #include "models/glm5next/kernels/mla_sparse.hpp"
 
+#include "basalt/core/cuda_cc.hpp"
 #include <cuda_runtime.h>
 
 #include <cmath>
@@ -87,7 +88,7 @@ int main() {
     for (int d = 0; d < n_gpus; ++d) {
         cudaDeviceProp prop{};
         if (cudaGetDeviceProperties(&prop, d) != cudaSuccess) continue;
-        if (prop.major == 12 && cudaSetDevice(d) == cudaSuccess) {
+        if (basalt::core::cuda_cc_is_ours(prop.major, prop.minor) && cudaSetDevice(d) == cudaSuccess) {
             have = true;
             break;
         }

@@ -5,6 +5,7 @@
 // softmax agree to a few 1e-6. The same tolerance style the DeepSeek-V4.1 sparse-MQA parity uses.
 #include "models/glm5next/kernels/mla_sparse.hpp"
 
+#include "basalt/core/cuda_cc.hpp"
 #include <cuda_runtime.h>
 
 #include <cmath>
@@ -145,9 +146,9 @@ int main() {
     for (int d = 0; d < n_gpus; ++d) {
         cudaDeviceProp prop{};
         if (cudaGetDeviceProperties(&prop, d) != cudaSuccess) continue;
-        if (prop.major == 12 && cudaSetDevice(d) == cudaSuccess) { have = true; break; }
+        if (basalt::core::cuda_cc_is_ours(prop.major, prop.minor) && cudaSetDevice(d) == cudaSuccess) { have = true; break; }
     }
-    if (!have) { std::printf("SKIP: no sm_120 device\n"); return 77; }
+    if (!have) { std::printf("SKIP: no matching GPU device\n"); return 77; }
 
     Lcg rng;
     run_case("model64x64", 2, 64, 64, 300, rng);      // exact chunk, model heads

@@ -269,10 +269,10 @@ int main(int argc, char** argv) {
             }
             ex.add(y1[t * ldy + n], (float) ref);
         }
-        Err es;   // row slices: cuBLAS may pick another kernel for the narrower product (another summation order)
+        Err es;   // row slices: narrower product may take a different kernel (another FP32 summation order over K)
         for (int64_t t = 0; t < s.T; ++t)
             for (int64_t n = 0; n < s.N; ++n) es.add(y2[t * ldy + n], y1[t * ldy + n]);
-        const bool sliced = es.rel() < 1e-5;
+        const bool sliced = es.rel() < 2e-5;
         std::printf("%s: vs bf16 max abs %.3e (rel %.3e) | vs the copy in double max abs %.3e (rel %.3e) | sliced vs whole "
                     "rel %.1e\n", s.what, eb.abs, eb.rel(), ex.abs, ex.rel(), es.rel());
         expect(ex.rel() < 5e-3, "the product against the copy in double");

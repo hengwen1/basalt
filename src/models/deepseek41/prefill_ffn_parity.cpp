@@ -4,6 +4,7 @@
 // (dequantized weights times the tail, the unrounded activation) and against the decode path's grouped kernel on the
 // same blobs; one expert of the launch takes no rows. Without tails swiglu_split_clamped is the plain clamped SwiGLU
 // (checked against a CPU float reference). Prints microbench lines.
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -212,7 +213,7 @@ int main() {
     // only the expert checks below run, the work such a peer is given
     cudaDeviceProp prop{};
     check(cudaGetDeviceProperties(&prop, 0), "device properties");
-    if (prop.major >= 12)
+    if (basalt::core::cuda_cc_is_ours(prop.major, prop.minor))
         test_engram_dense_rows(v, st);
     else
         std::printf("engram: skipped on sm_%d%d (main-card work)\n", prop.major, prop.minor);

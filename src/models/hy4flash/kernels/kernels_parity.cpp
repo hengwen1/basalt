@@ -1,6 +1,7 @@
 // src/models/hy4flash/kernels/kernels_parity.cpp - the Hy4-flash decode kernels against plain CPU references (double
 // accumulation) at the model's geometry: the identity hyper-connections, the per-head Q8_0 products, the MLA
 // preparation and attention with a sink, the router and the Engram apply. Exit 77 without a GPU.
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/mhc.hpp"
@@ -1701,7 +1702,7 @@ int main() {
     int n = 0;
     if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) return 77;
     cudaDeviceProp prop{};
-    if (cudaGetDeviceProperties(&prop, 0) == cudaSuccess && prop.major < 12) {
+    if (cudaGetDeviceProperties(&prop, 0) == cudaSuccess && !basalt::core::cuda_cc_is_ours(prop.major, prop.minor)) {
         // an older peer card (a -DPEER_ADA=ON build) runs only the expert tier: its MMQ products and the prompt chain
         std::printf("compute capability %d.%d: the expert-tier kernels only\n", prop.major, prop.minor);
         peer_only = true;
